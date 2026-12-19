@@ -120,6 +120,12 @@ describe('home game sponsor choices', () => {
     expect(choices.find((c) => c.name === 'Lines Valeting')?.lightLogoPath).toBeNull()
   })
 
+  it('leaves out sponsors tied to a player', () => {
+    const files = ['Xpress Heating.png', 'Sqew.png', 'Lines Valeting.png'].map(file)
+    const squad = [{ sponsor_name: 'Lines Valeting' }, { sponsor_name: null }, { sponsor_name: '  ' }]
+    expect(sponsorChoices(files, squad).map((c) => c.name)).toEqual(['Sqew', 'Xpress Heating'])
+  })
+
   it('ships the Sqew logo with the app', () => {
     expect(bundledSponsorLogos('https://x').map((f) => f.name)).toContain('Sqew.png')
   })

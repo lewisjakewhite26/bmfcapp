@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useId, useMemo, useRef, useState, type FormEvent } from 'react'
 import { Link } from 'react-router-dom'
 import toast from 'react-hot-toast'
 import { Navbar } from '../components/ui/Navbar'
@@ -12,6 +12,9 @@ import { fetchAdminUsers, fetchFixturesWithResults, fetchSquad } from '../lib/cl
 import { withFullNames } from '../lib/graphics/names'
 import {
   listSharedSponsorLogos,
+  loadNameOnlySponsors,
+  saveNameOnlySponsors,
+  sharedLogoFileBase,
   sponsorChoices,
   withSharedSponsorLogos,
   type SharedLogoFile,
@@ -20,6 +23,8 @@ import {
 import { formatMatchDate } from '../lib/format'
 import { pageContainerClass } from '../lib/layout'
 import { resolveSponsorLogoUrl } from '../lib/sponsorLogoUrl'
+import { adminUploadSharedSponsorLogo } from '../lib/sponsorAdmin'
+import { SPONSOR_LOGO_ACCEPT, SPONSOR_NAME_MAX_LENGTH } from '../lib/sponsorLogo'
 import {
   buildMatchdayData,
   buildResultData,
@@ -312,6 +317,88 @@ function PostCard({ kind, fixture, player, squadMember, homeSponsor, library, on
   )
 }
 
+interface AddHomeSponsorProps {
+  /** A logo was uploaded under this name; reload the list and select it. */
+  onUploaded: (name: string) => Promise<void>
+  /** A sponsor with no logo, shown by name only. */
+  onNameOnly: (name: string) => void
+}
+
+function AddHomeSponsor({ onUploaded, onNameOnly }: AddHomeSponsorProps) {
+  const [name, setName] = useState('')
+  const [file, setFile] = useState<File | null>(null)
+  const [busy, setBusy] = useState(false)
+  const nameId = useId()
+  const fileId = useId()
+
+  const submit = async (e: FormEvent) => {
+    e.preventDefault()
+    const trimmed = name.trim()
+    if (!trimmed) {
+      toast.error('Enter the sponsor name')
+      return
+    }
+    setBusy(true)
+    try {
+      if (file) {
+        const base = sharedLogoFileBase(trimmed)
+        await adminUploadSharedSponsorLogo(trimmed, file)
+        await onUploaded(base)
+        toast.success('Sponsor and logo saved')
+      } else {
+        onNameOnly(trimmed)
+        toast.success('Sponsor added, name only')
+      }
+      setName('')
+      setFile(null)
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : "Couldn't save the sponsor")
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  return (
+    <details className="mt-3">
+      <summary className="cursor-pointer text-sm font-semibold text-brand-blue min-h-[44px] flex items-center">Add a new sponsor</summary>
+      <form className="space-y-3 pt-1" onSubmit={(e) => void submit(e)}>
+        <div>
+          <label htmlFor={nameId} className="text-sm font-semibold text-brand-navy block mb-2">
+            Sponsor name
+          </label>
+          <input
+            id={nameId}
+            className="input-field"
+            maxLength={SPONSOR_NAME_MAX_LENGTH}
+            value={name}
+            disabled={busy}
+            onChange={(e) => setName(e.target.value)}
+          />
+        </div>
+        <div>
+          <label htmlFor={fileId} className="text-sm font-semibold text-brand-navy block mb-2">
+            Logo (optional)
+          </label>
+          <input
+            id={fileId}
+            type="file"
+            accept={SPONSOR_LOGO_ACCEPT}
+            className="text-sm w-full"
+            disabled={busy}
+            onChange={(e) => setFile(e.target.files?.[0] ?? null)}
+          />
+          <p className="text-xs text-gray-500 mt-1">
+            JPEG, PNG, WebP or GIF up to 2MB. A PNG with a clear background looks best. Leave it empty and the name is shown on its own.
+          </p>
+        </div>
+        <button type="submit" className="btn-primary w-full" disabled={busy}>
+          {busy ? 'Saving…' : file ? 'Save sponsor and logo' : 'Save name only'}
+        </button>
+      </form>
+    </details>
+  )
+}
+
 export default function AdminGraphics() {
   const [tab, setTab] = useState<'make' | 'library' | 'sponsors'>('make')
   const [loading, setLoading] = useState(true)
@@ -416,7 +503,15 @@ export default function AdminGraphics() {
   const homeUpcoming = useMemo(() => upcoming.filter((f) => f.home_away === 'home'), [upcoming])
   const fixtureOptions = kind === 'homesponsor' ? homeUpcoming : kind === 'matchday' ? upcoming : played
 
-  const sponsors = useMemo(() => sponsorChoices(sharedLogos), [sharedLogos])
+  // Home game sponsors are the ones not tied to a player, plus any added by name only.
+  const [nameOnlySponsors, setNameOnlySponsors] = useState<string[]>(loadNameOnlySponsors)
+  const sponsors = useMemo<SponsorChoice[]>(() => {
+    const withLogos = sponsorChoices(sharedLogos, squad)
+    const typed = nameOnlySponsors
+      .filter((n) => !withLogos.some((s) => s.name.toLowerCase() === n.toLowerCase()))
+      .map((n) => ({ name: n, logoPath: '', lightLogoPath: null }))
+    return [...withLogos, ...typed].sort((a, b) => a.name.localeCompare(b.name, 'en-GB'))
+  }, [sharedLogos, squad, nameOnlySponsors])
   const [sponsorName, setSponsorName] = useState<string>(() => {
     try {
       return localStorage.getItem('bmfc-graphics-home-sponsor') ?? ''
@@ -432,6 +527,22 @@ export default function AdminGraphics() {
     } catch {
       // Not saved; the choice still applies on this visit.
     }
+  }
+
+  const addNameOnlySponsor = (name: string) => {
+    const next = [...nameOnlySponsors.filter((n) => n.toLowerCase() !== name.toLowerCase()), name]
+    setNameOnlySponsors(next)
+    saveNameOnlySponsors(next)
+    chooseSponsor(name)
+  }
+  const removeNameOnlySponsor = (name: string) => {
+    const next = nameOnlySponsors.filter((n) => n !== name)
+    setNameOnlySponsors(next)
+    saveNameOnlySponsors(next)
+  }
+  const sponsorUploaded = async (name: string) => {
+    setSharedLogos(await listSharedSponsorLogos())
+    chooseSponsor(name)
   }
 
   // Default to the next match (matchday) or the last result (goalscorer/MOTM).
@@ -611,7 +722,7 @@ export default function AdminGraphics() {
                     Home game sponsor
                   </label>
                   {sponsors.length === 0 ? (
-                    <p className="text-sm text-gray-500">No sponsor logos yet. Add one in the Sponsors tab or the sponsors folder.</p>
+                    <p className="text-sm text-gray-500">No home game sponsors yet. Add one below.</p>
                   ) : (
                     <select
                       id="graphics-home-sponsor"
@@ -626,6 +737,19 @@ export default function AdminGraphics() {
                       ))}
                     </select>
                   )}
+                  {homeSponsor && !homeSponsor.logoPath && (
+                    <div className="flex items-center justify-between gap-3 mt-2">
+                      <p className="text-xs text-gray-500">No logo, so the name is shown on its own.</p>
+                      <button
+                        type="button"
+                        className="text-xs font-semibold text-red-600 min-h-[36px] shrink-0"
+                        onClick={() => removeNameOnlySponsor(homeSponsor.name)}
+                      >
+                        Remove
+                      </button>
+                    </div>
+                  )}
+                  <AddHomeSponsor onUploaded={sponsorUploaded} onNameOnly={addNameOnlySponsor} />
                 </div>
               )}
 

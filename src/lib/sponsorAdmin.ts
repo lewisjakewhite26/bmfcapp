@@ -2,6 +2,7 @@ import { recordAdminAudit } from './adminAudit'
 import { isMockDataMode } from './clubApi'
 import { getClubSession } from './clubAuth'
 import { deleteMockSponsorLogo, saveMockSponsorName, uploadMockSponsorLogo } from './mockData'
+import { sharedLogoFileBase, SHARED_LOGO_FOLDER } from './sharedSponsorLogos'
 import { sponsorLogoFileExt, validateSponsorLogoFile, SPONSOR_NAME_MAX_LENGTH } from './sponsorLogo'
 import { supabase } from './supabase'
 
@@ -87,4 +88,35 @@ export async function adminClearPlayerSponsorLogo(playerId: string): Promise<voi
   })
   if (error) throw error
   void recordAdminAudit('player_sponsor_updated', { entityType: 'profile', entityId: playerId })
+}
+
+/**
+ * Adds a sponsor's logo to the shared sponsors folder (for sponsors who aren't on a player),
+ * named after the sponsor. Uploading the same name again replaces the logo.
+ */
+export async function adminUploadSharedSponsorLogo(sponsorName: string, file: File): Promise<string> {
+  validateSponsorLogoFile(file)
+  const base = sharedLogoFileBase(sponsorName)
+  if (!base) throw new Error('Enter the sponsor name first')
+  if (isMockDataMode()) {
+    await delay()
+    return URL.createObjectURL(file)
+  }
+  const session = requireSession()
+  const { data: prep, error: prepErr } = await supabase.rpc('admin_prepare_shared_sponsor_logo_upload', {
+    p_admin_id: session.userId,
+    p_session_token: session.sessionToken,
+    p_sponsor_name: base,
+    p_file_ext: sponsorLogoFileExt(file),
+  })
+  if (prepErr) throw prepErr
+  const path = (prep as { path: string }).path
+  if (!path.startsWith(`${SHARED_LOGO_FOLDER}/`)) throw new Error('Unexpected upload path')
+
+  const { error: uploadErr } = await supabase.storage
+    .from('sponsor-logos')
+    .upload(path, file, { upsert: true, contentType: file.type })
+  if (uploadErr) throw uploadErr
+  void recordAdminAudit('sponsorship_created', { details: { sponsor_name: base } })
+  return path
 }
