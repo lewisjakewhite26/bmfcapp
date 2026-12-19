@@ -190,16 +190,55 @@ export interface SponsorChoice {
   lightLogoPath: string | null
 }
 
-/** Every sponsor with a logo file, for choosing a home game sponsor. */
-export function sponsorChoices(files: SharedLogoFile[]): SponsorChoice[] {
+/**
+ * Every sponsor with a logo file, for choosing a home game sponsor.
+ * Pass the squad to leave out sponsors tied to a player (they belong on that player's posts).
+ */
+export function sponsorChoices(files: SharedLogoFile[], squad: Pick<SquadMember, 'sponsor_name'>[] = []): SponsorChoice[] {
   const light = files
     .filter((f) => isLightVariant(f.name))
     .map((f) => ({ ...f, name: f.name.replace(LIGHT_VARIANT, '.png') }))
-  return files
-    .filter((f) => !isLightVariant(f.name))
+  const main = files.filter((f) => !isLightVariant(f.name))
+  const playerFiles = new Set<string>()
+  for (const p of squad) {
+    if (!p.sponsor_name?.trim()) continue
+    const file = matchSharedLogo(p.sponsor_name, main)
+    if (file) playerFiles.add(file.name)
+  }
+  return main
+    .filter((f) => !playerFiles.has(f.name))
     .map((f) => {
       const name = f.name.replace(/\.[a-z0-9]+$/i, '')
       return { name, logoPath: f.path, lightLogoPath: matchSharedLogo(name, light)?.path ?? null }
     })
     .sort((a, b) => a.name.localeCompare(b.name, 'en-GB'))
+}
+
+const NAME_ONLY_KEY = 'bmfc-graphics-name-only-sponsors'
+
+/** Home game sponsors with no logo, typed in by an admin. Kept on this device. */
+export function loadNameOnlySponsors(): string[] {
+  try {
+    const raw = JSON.parse(localStorage.getItem(NAME_ONLY_KEY) ?? '[]')
+    return Array.isArray(raw) ? raw.filter((n): n is string => typeof n === 'string' && !!n.trim()) : []
+  } catch {
+    return []
+  }
+}
+
+export function saveNameOnlySponsors(names: string[]): void {
+  try {
+    localStorage.setItem(NAME_ONLY_KEY, JSON.stringify(names))
+  } catch {
+    // Not saved; the list still applies on this visit.
+  }
+}
+
+/** File-safe version of a sponsor's name for its logo file in the sponsors folder. */
+export function sharedLogoFileBase(name: string): string {
+  return name
+    .replace(/[^A-Za-z0-9 &-]+/g, '')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .slice(0, 80)
 }
